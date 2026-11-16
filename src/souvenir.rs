@@ -8,6 +8,7 @@ use crate::spec::{
 use crate::util::ascii;
 use core::fmt;
 use core::str::FromStr;
+#[cfg(feature = "std")]
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A Souvenir ID whose prefix is only known at run time.
@@ -34,7 +35,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(
     feature = "diesel",
-    derive(::diesel::AsExpression, ::diesel::FromSqlRow),
+    derive(::diesel::expression::AsExpression, ::diesel::deserialize::FromSqlRow),
     diesel(sql_type = ::diesel::sql_types::Text),
     diesel(sql_type = ::diesel::sql_types::Binary)
 )]
@@ -85,11 +86,7 @@ impl Souvenir {
         if !text.is_ascii() {
             return Err(Error::InvalidCharacter);
         }
-        // 2. Cheap length guard
-        if text.len() > Self::PARSE_GUARD_LEN {
-            return Err(Error::InvalidLength);
-        }
-        // 3. Last separator: drop bytes from the end until one is `_`.
+        // 2. Last separator: drop bytes from the end until one is `_`.
         let mut letters = text;
         loop {
             match letters {
@@ -102,9 +99,9 @@ impl Souvenir {
             }
         }
         let (_, suffix) = text.split_at(letters.len() + 1);
-        // 4. Prefix
+        // 3. Prefix
         let prefix = tri!(Prefix::from_letters(letters));
-        // 5. Suffix
+        // 4. Suffix
         let body = tri!(base32::decode(suffix));
         Ok(Self::pack(prefix, body))
     }
@@ -116,7 +113,10 @@ impl Souvenir {
         if id.rank() == prefix.rank() {
             Ok(id)
         } else {
-            Err(Error::PrefixMismatch)
+            Err(Error::PrefixMismatch {
+                expected: prefix,
+                actual: id.prefix(),
+            })
         }
     }
 
@@ -186,7 +186,9 @@ impl Souvenir {
     }
 
     /// Creation time as a [`SystemTime`]. For Unix milliseconds, use
-    /// [`timestamp_ms`](Self::timestamp_ms).
+    /// [`timestamp_ms`](Self::timestamp_ms). Needs the `std` feature (on by
+    /// default).
+    #[cfg(feature = "std")]
     #[must_use]
     #[inline]
     pub fn timestamp(&self) -> SystemTime {
@@ -231,9 +233,6 @@ impl Souvenir {
     /// Shift that brings the timestamp to the bottom of the `u64` read at
     /// byte 4.
     const TIMESTAMP_SHIFT: u32 = 64 - Self::RANK_LOW_BITS - TIMESTAMP_BITS;
-
-    /// Longest text accepted before precise checks run (SPEC.md section 6.3 step 2).
-    const PARSE_GUARD_LEN: usize = 64;
 
     #[inline]
     const fn pack(prefix: Prefix, body: u128) -> Self {

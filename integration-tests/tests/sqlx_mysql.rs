@@ -1,7 +1,7 @@
 use souvenir::{Error, Id, Souvenir};
 use souvenir_integration_tests::{
     Account, Event, Fixture, MYSQL_TEXT, User, assert_db_err, assert_db_order, assert_err,
-    fixtures, one, org_row, url,
+    fixtures, one, org_row, url, wrong_prefix,
 };
 use sqlx::mysql::MySqlPoolOptions;
 
@@ -17,14 +17,14 @@ async fn sqlx_mysql() {
         .connect(&url)
         .await
         .unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TEMPORARY TABLE sqlx_ids (k INT PRIMARY KEY,
          any_text {MYSQL_TEXT} NOT NULL
              CHECK (REGEXP_LIKE(any_text, '^[a-z]{{1,8}}_[0-3][0-9a-hjkmnp-tv-z]{{24}}$', 'c')),
          user_text {MYSQL_TEXT} NOT NULL,
          event_bytes BINARY(20) NOT NULL, account_uuid BINARY(16) NOT NULL,
          any_bytes BINARY(20) NOT NULL)"
-    ))
+    )))
     .execute(&pool)
     .await
     .unwrap();
@@ -87,7 +87,7 @@ async fn sqlx_mysql() {
             &format!("SELECT any_text FROM sqlx_ids WHERE k = {org}"),
         )
         .await,
-        Error::PrefixMismatch,
+        wrong_prefix::<User>(),
     );
     assert_err(
         one::<_, Id<Event>>(
@@ -95,7 +95,7 @@ async fn sqlx_mysql() {
             &format!("SELECT any_bytes FROM sqlx_ids WHERE k = {org}"),
         )
         .await,
-        Error::PrefixMismatch,
+        wrong_prefix::<Event>(),
     );
 
     // The CHECK constraint rejects anything that isn't a canonical ID.

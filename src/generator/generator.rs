@@ -4,7 +4,7 @@ use crate::{Id, Prefix, Result, Souvenir, Tagged};
 ///
 /// Accept `impl Generator` (or `&mut dyn Generator`) where code needs new IDs
 /// but the caller should decide how they are made: [`RandomGenerator`] for
-/// independent IDs, [`MonotonicGenerator`] for strictly increasing ones, or a
+/// independent IDs, [`MonotonicGenerator`] for ones that increase within a prefix, or a
 /// generator of your own.
 ///
 /// ```
@@ -16,7 +16,7 @@ use crate::{Id, Prefix, Result, Souvenir, Tagged};
 ///     ids.generate()
 /// }
 ///
-/// # #[cfg(feature = "getrandom")] {
+/// # #[cfg(all(feature = "getrandom", feature = "std"))] {
 /// let mut ids = MonotonicGenerator::new();
 /// let a = record(&mut ids).unwrap();
 /// let b = record(&mut ids).unwrap();
@@ -67,7 +67,8 @@ impl<G: Generator + ?Sized> Generator for &mut G {
     }
 }
 
-impl<G: Generator + ?Sized> Generator for Box<G> {
+#[cfg(feature = "alloc")]
+impl<G: Generator + ?Sized> Generator for alloc::boxed::Box<G> {
     fn generate_untyped(&mut self, prefix: Prefix) -> Result<Souvenir> {
         (**self).generate_untyped(prefix)
     }

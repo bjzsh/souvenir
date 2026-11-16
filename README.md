@@ -16,7 +16,7 @@ stored as bytes never loses its type.
 
 ```toml
 [dependencies]
-souvenir = "0.7.0-alpha.1"
+souvenir = "0.7.0"
 ```
 
 ### Typed IDs
@@ -125,9 +125,10 @@ fn main() -> Result<(), souvenir::Error> {
 }
 ```
 
-It stays strictly increasing even if the clock stalls or goes backwards, and
-it may stamp IDs slightly ahead of the wall clock to do so. To share one
-between threads, put it in a `Mutex`.
+IDs with the same prefix stay strictly increasing even if the clock stalls or
+goes backwards, and the generator may stamp IDs slightly ahead of the wall
+clock to keep them so. IDs with different prefixes sort by prefix first, as
+always. To share a generator between threads, put it in a `Mutex`.
 
 Code that needs new IDs can accept any `impl Generator`, so its caller
 chooses: a `RandomGenerator` (what `Souvenir::new` uses), a
@@ -150,17 +151,20 @@ assert_eq!(id.to_string(), "user_00t35pg1sg000000000000000");
 
 | Feature  | Default | Provides |
 |----------|---------|----------|
-| `getrandom` | yes  | generating IDs from the OS random source (`Souvenir::new`, `Id::new`, `RandomGenerator::new`, `MonotonicGenerator::new`). Turn it off for parse-only builds, such as WebAssembly without a `getrandom` backend; generators can still take any random source. |
+| `std`    | yes     | the system clock, `timestamp()` as a `SystemTime`, and the database integrations. Without it the crate is `no_std`: IDs still parse, format and convert, and generators take a clock of your own. |
+| `alloc`  | yes     | `Generator` for `Box<G>`; turned on by `std` |
+| `getrandom` | yes  | the OS random source, `OsRandom`. With `std`, also `Souvenir::new`, `Id::new`, `RandomGenerator::new` and `MonotonicGenerator::new`. Turn it off for parse-only builds, such as WebAssembly without a `getrandom` backend; generators can still take any random source. |
 | `macros` | yes     | `#[derive(Tagged)]`, `#[derive(Identifiable)]`, `id!` |
 | `serde`  | yes     | text form in human-readable formats, 20 bytes otherwise |
-| `sqlx`   |         | with `postgres`, `mysql`, `sqlite`; see [Storage](#storage) |
+| `sqlx`   |         | sqlx 0.9, with `postgres`, `mysql`, `sqlite`; see [Storage](#storage). sqlx 0.9 needs Rust 1.94, newer than this crate's own minimum of 1.87. |
 | `diesel` |         | with `postgres`, `mysql`, `sqlite`; see [Storage](#storage) |
 | `uuid`   |         | `to_uuid`/`from_uuid` with `uuid::Uuid` (UUIDv7), and conversions between `Id<T>` and `Uuid`; turned on by `sqlx` and `diesel` |
 
 ## JavaScript and TypeScript
 
-`souvenir.js` is the same Rust implementation compiled to WebAssembly. IDs
-are plain strings at run time and branded types in TypeScript:
+`souvenir.js` implements the same format in plain TypeScript, with no
+dependencies, and passes the same conformance vectors. IDs are plain strings
+at run time and branded types in TypeScript:
 
 ```ts
 import { typed, type SouvenirId } from 'souvenir.js';
@@ -173,7 +177,7 @@ UserId.parse(input); // throws SouvenirError with code 'PrefixMismatch' for othe
 UserId.is(value);    // type guard
 ```
 
-See [`souvenir-wasm/README.md`](https://github.com/bjzsh/souvenir/blob/main/souvenir-wasm/README.md).
+See [`souvenir-js/README.md`](https://github.com/bjzsh/souvenir/blob/main/souvenir-js/README.md).
 
 ## Format
 
@@ -261,10 +265,27 @@ tagged!(pub Event = "event", storage = Bytes); // 20 bytes
 - **sqlx:** the declared form is used for both writing and reading; nothing
   is guessed from a value.
 - **diesel:** declare the column's SQL type to match (`Text`, `Binary`, or
-  `Uuid` on Postgres). A mismatch is a compile error when the code is built.
+  `Uuid` on Postgres). A mismatch is a compile error when the code is built
+  (`cargo build` or `cargo test`; `cargo check` does not report it).
 - **Untyped `Souvenir`** is stored as text. For bytes, bind
   `&id.as_bytes()[..]` and read with `Souvenir::from_slice` (diesel also maps
   `Souvenir` to `Binary` columns directly).
+
+diesel has an `Identifiable` of its own, and `use souvenir::Identifiable`
+takes the name over diesel's prelude. To derive both on one struct, name
+diesel's by its path:
+
+```rust,ignore
+use diesel::prelude::*;
+use souvenir::{Id, Identifiable, Tagged};
+
+#[derive(Queryable, Tagged, Identifiable, diesel::associations::Identifiable)]
+#[souvenir(prefix = "user")]
+#[diesel(table_name = users)]
+struct User {
+    id: Id<User>,
+}
+```
 
 In JSON and HTTP, use the string; "no ID" is `null` or an absent field. In
 URLs, use the string as-is: every character is URL-safe.
@@ -278,6 +299,8 @@ URLs, use the string as-is: every character is URL-safe.
 - **Ordering is per prefix,** not global across kinds. Use `timestamp_ms()` to
   order across kinds.
 - **IDs reveal their creation time,** like UUIDv7 and ULID.
+- **IDs are not secrets.** Don't use one as a token or an unguessable link;
+  authorize every access to a record.
 - **Uniqueness is probabilistic.** Two IDs can only collide if they have the
   same prefix and millisecond. Generating 1 million IDs per second with one
   prefix, expect about 8 * 10^-7 collisions per year; at 100 million per second,

@@ -111,11 +111,14 @@ pub async fn one<DB, T>(pool: &sqlx::Pool<DB>, sql: &str) -> Result<T, sqlx::Err
 where
     DB: sqlx::Database,
     for<'c> &'c mut DB::Connection: sqlx::Executor<'c, Database = DB>,
-    for<'q> DB::Arguments<'q>: sqlx::IntoArguments<'q, DB>,
+    DB::Arguments: sqlx::IntoArguments<DB>,
     (T,): for<'r> sqlx::FromRow<'r, DB::Row>,
     T: Send + Unpin,
 {
-    sqlx::query_scalar(sql).fetch_one(pool).await
+    // Test SQL is assembled from constants in the tests themselves.
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await
 }
 
 /// Check that `SELECT column FROM table ORDER BY column` returns `expected`
@@ -128,34 +131,55 @@ pub async fn assert_db_order<DB, T>(
 ) where
     DB: sqlx::Database,
     for<'c> &'c mut DB::Connection: sqlx::Executor<'c, Database = DB>,
-    for<'q> DB::Arguments<'q>: sqlx::IntoArguments<'q, DB>,
+    DB::Arguments: sqlx::IntoArguments<DB>,
     (T,): for<'r> sqlx::FromRow<'r, DB::Row>,
     T: Ord + Clone + std::fmt::Debug + Send + Unpin,
 {
     let sql = format!("SELECT {column} FROM {table} ORDER BY {column}");
-    let got: Vec<T> = sqlx::query_scalar(&sql).fetch_all(pool).await.unwrap();
+    let got: Vec<T> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .fetch_all(pool)
+        .await
+        .unwrap();
     assert_sorted(expected, &got);
 }
 
+/// The error for reading the `org` row's ID as an `Id<T>`.
+pub fn wrong_prefix<T: souvenir::Tagged>() -> souvenir::Error {
+    souvenir::Error::PrefixMismatch {
+        expected: T::PREFIX,
+        actual: souvenir::prefix!("org"),
+    }
+}
+
 /// Check that a result failed with `expected`, a Souvenir error, which
-/// database errors wrap: they contain its message.
+/// database errors wrap: its text is in the error or one of its causes.
 #[track_caller]
-pub fn assert_err<T: std::fmt::Debug, E: std::fmt::Display>(
+pub fn assert_err<T: std::fmt::Debug, E: std::error::Error>(
     result: Result<T, E>,
     expected: souvenir::Error,
 ) {
-    assert_db_err(result, expected.message());
+    assert_db_err(result, &expected.to_string());
 }
 
 /// Check that a result failed with an error mentioning `text`, such as a
-/// database's own constraint error.
+/// database's own constraint error. The error's causes count too: diesel
+/// reports a failed decode as the column's name, caused by the real error.
 #[track_caller]
-pub fn assert_db_err<T: std::fmt::Debug, E: std::fmt::Display>(result: Result<T, E>, text: &str) {
-    match result {
+pub fn assert_db_err<T: std::fmt::Debug, E: std::error::Error>(result: Result<T, E>, text: &str) {
+    let error = match result {
         Ok(v) => panic!("expected an error mentioning {text:?}, got Ok({v:?})"),
-        Err(e) => assert!(e.to_string().contains(text), "expected {text:?}, got: {e}"),
+        Err(e) => e,
+    };
+    let mut chain = error.to_string();
+    let mut cause = error.source();
+    while let Some(e) = cause {
+        chain.push_str(": ");
+        chain.push_str(&e.to_string());
+        cause = e.source();
     }
+    assert!(chain.contains(text), "expected {text:?}, got: {chain}");
 }
+
 /// The recommended Postgres domain for text IDs (see the README).
 pub const PG_DOMAIN: &str = r#"
 DO $$ BEGIN
