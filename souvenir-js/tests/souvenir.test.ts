@@ -6,7 +6,7 @@ import {
   compare, dateOf, fromBytes, fromParts, fromUuid, isValid, monotonicGenerator, newId,
   newMonotonicId, parse, parseExpecting, prefixOf, randomGenerator, randomOf, SouvenirError,
   timestampOf, toBytes, toUuid, typed,
-  type SouvenirId,
+  type IdGenerator, type SouvenirId,
 } from '../src/index';
 
 interface Vectors {
@@ -277,12 +277,76 @@ describe('typed', () => {
   });
 
   test('validates the prefix immediately', () => {
+    // @ts-expect-error An invalid literal prefix is a type error.
     expectCode(() => typed('User'), 'InvalidPrefix');
+    // @ts-expect-error An invalid literal prefix is a type error.
     expectCode(() => typed(''), 'InvalidPrefix');
+    const dynamic: string = 'user_x';
+    expectCode(() => typed(dynamic), 'InvalidPrefix');
+  });
+
+  test('invalid literal prefixes do not type-check', () => {
+    // Each line fails at run time too; the point is that it doesn't compile.
+    // @ts-expect-error Too long.
+    expectCode(() => newId('abcdefghi'), 'InvalidPrefix');
+    // @ts-expect-error Contains `_`.
+    expectCode(() => newMonotonicId('user_x'), 'InvalidPrefix');
+    // @ts-expect-error A digit.
+    expectCode(() => fromParts('v2', 0, 0n), 'InvalidPrefix');
+    // @ts-expect-error Uppercase.
+    expectCode(() => parseExpecting('User', TEXT), 'InvalidPrefix');
+    // @ts-expect-error One invalid member of a union.
+    expectCode(() => fromUuid('Org' as 'user' | 'Org', TEXT), 'InvalidPrefix');
+    // Valid literals, unions and plain strings compile.
+    expect(prefixOf(typed('abcdefgh').new())).toBe('abcdefgh');
+    const either: SouvenirId<'user' | 'org'> = newId('user' as 'user' | 'org');
+    expect(isValid(either)).toBe(true);
+    const generate: IdGenerator = randomGenerator();
+    expect(isValid(generate('a'))).toBe(true);
+  });
+
+  test('new() takes a generator', () => {
+    const zeros = (bytes: Uint8Array) => { bytes.fill(0); };
+    const fixed = randomGenerator({ now: () => 1_793_531_580_000, random: zeros });
+    const id: SouvenirId<'user'> = UserId.new(fixed);
+    expect(id).toBe('user_00t35pg1sg000000000000000' as SouvenirId<'user'>);
+
+    const monotonic = monotonicGenerator({ now: () => 1_793_531_580_000, random: zeros });
+    const a = UserId.new(monotonic);
+    const b = UserId.new(monotonic);
+    expect(a < b).toBe(true);
+
+    // @ts-expect-error Deliberately exercise invalid JavaScript inputs.
+    expectCode(() => UserId.new('fast'), 'InvalidType');
+  });
+
+  test('is a Standard Schema validator', async () => {
+    const schema = UserId['~standard'];
+    expect(schema.version).toBe(1);
+    expect(schema.vendor).toBe('souvenir');
+    expect(await schema.validate(TEXT)).toEqual({ value: TEXT as SouvenirId<'user'> });
+
+    const wrongPrefix = await schema.validate('org_00t35pg1sg9ech32tymrkdq6v');
+    expect(wrongPrefix.issues).toEqual([
+      { message: 'ID has a different prefix than expected (expected `user`, found `org`)' },
+    ]);
+    for (const value of ['user_x', 42, null, undefined]) {
+      const result = await schema.validate(value);
+      expect(result.issues).toHaveLength(1);
+      expect(result.issues![0]!.message.length).toBeGreaterThan(0);
+    }
+
+    // The schema's types: input string, output SouvenirId<'user'>.
+    type Output = NonNullable<typeof schema.types>['output'];
+    const output: Output = UserId.parse(TEXT);
+    // @ts-expect-error A plain string is not the output type.
+    const notOutput: Output = TEXT;
+    expect([output, notOutput]).toHaveLength(2);
   });
 
   test('is frozen', () => {
     expect(Object.isFrozen(UserId)).toBe(true);
+    expect(Object.isFrozen(UserId['~standard'])).toBe(true);
   });
 });
 

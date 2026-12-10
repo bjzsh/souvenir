@@ -61,8 +61,13 @@ jobs:
           targets: wasm32-unknown-unknown, thumbv7em-none-eabihf
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # `--all-features` turns on the integration tests' diesel + MySQL test.
+      # The runner image already has it. Installing anyway upgrades the
+      # preinstalled mysql-server too, whose setup can fail (for example when
+      # a MySQL service container holds port 3306).
       - name: Install the MySQL client library
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmysqlclient-dev
+        run: |
+          dpkg -s libmysqlclient-dev >/dev/null 2>&1 \
+            || (sudo apt-get update && sudo apt-get install -y --no-install-recommends libmysqlclient-dev)
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -121,7 +126,12 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # The runner image already has it. Installing anyway upgrades the
+      # preinstalled mysql-server too, whose setup can fail (for example when
+      # a MySQL service container holds port 3306).
       - name: Install the MySQL client library
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmysqlclient-dev
+        run: |
+          dpkg -s libmysqlclient-dev >/dev/null 2>&1 \
+            || (sudo apt-get update && sudo apt-get install -y --no-install-recommends libmysqlclient-dev)
       - name: Run integration tests
         run: cargo test --locked -p souvenir-integration-tests --features diesel-mysql
