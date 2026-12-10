@@ -23,8 +23,27 @@ function loadUser(id: UserId) { /* ... */ }
 loadUser(OrgId.new());                   // type error: not a user ID
 ```
 
-`typed()` throws `InvalidPrefix` straight away for a bad prefix. Prefixes are
-1-8 lowercase letters.
+Prefixes are 1-8 lowercase letters. A bad literal prefix, such as
+`typed('User')` or `newId('user_x')`, is a type error. A prefix that is only
+known at run time is checked when it is used: `typed()` throws
+`InvalidPrefix` straight away.
+
+```sh
+npm install souvenir.js@next
+```
+
+### Validation libraries
+
+`typed()` also returns a
+[Standard Schema](https://standardschema.dev) validator. Anything that
+accepts one (Valibot, ArkType, tRPC, Hono, TanStack Form and others) can use
+it directly. The output type is `SouvenirId<'user'>`, and each issue's
+message is the `SouvenirError` message.
+
+```ts
+const result = await UserId['~standard'].validate(input);
+if (result.issues) { /* invalid: result.issues[0].message */ }
+```
 
 ## Functions
 
@@ -42,7 +61,7 @@ Each function either returns a value or throws a `SouvenirError`.
 | `toBytes(id)`, `fromBytes(bytes)` | the 20-byte binary form (`Uint8Array`) |
 | `toUuid(id)`, `fromUuid(prefix, uuid)` | the UUIDv7 form (text or 16 bytes); the prefix is dropped and must be passed back |
 | `compare(a, b)` | plain string comparison, which is also binary order |
-| `typed(prefix)` | `new`, `newMonotonic`, `parse`, `is`, `fromParts`, `fromBytes` and `fromUuid` for one prefix |
+| `typed(prefix)` | `new`, `newMonotonic`, `parse`, `is`, `fromParts`, `fromBytes` and `fromUuid` for one prefix; also a Standard Schema validator |
 | `randomGenerator(options)`, `monotonicGenerator(options)` | a generator with its own clock and random source; see [Generators](#generators) |
 
 IDs sort by prefix, then by creation time: plain `Array.prototype.sort()`
@@ -66,6 +85,7 @@ const generate = randomGenerator({ now: () => 1_793_531_580_000, random: zeros }
 generate('user'); // 'user_00t35pg1sg000000000000000'
 
 const next = monotonicGenerator(); // its own state, the system's sources
+UserId.new(next);                  // a typed ID from any generator
 ```
 
 Both return an `IdGenerator`: a function from a prefix to a new ID.

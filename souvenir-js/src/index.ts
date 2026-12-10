@@ -91,6 +91,30 @@ export type SouvenirId<P extends string = string> = `${P}_${string}` & {
   readonly [brand]: P;
 };
 
+type Letter =
+  | "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m"
+  | "n" | "o" | "p" | "q" | "r" | "s" | "t" | "u" | "v" | "w" | "x" | "y" | "z";
+
+/** Whether `S` is 1-8 letters a-z; `N` counts the letters seen so far. */
+type IsPrefix<S extends string, N extends 0[] = []> = S extends ""
+  ? N extends [] ? false : true
+  : N["length"] extends 8
+    ? false
+    : S extends `${Letter}${infer Rest}`
+      ? IsPrefix<Rest, [...N, 0]>
+      : false;
+
+/**
+ * `P` if it is a valid prefix (1-8 characters of a-z), otherwise an error
+ * message type, so an invalid literal such as `typed("User")` does not
+ * compile. A non-literal `string` passes and is checked at run time.
+ */
+export type ValidPrefix<P extends string> = string extends P
+  ? P
+  : [IsPrefix<P>] extends [true]
+    ? P
+    : `invalid prefix "${P}": must be 1-8 characters of a-z`;
+
 // Prefixes (SPEC.md section 4)
 
 function checkString(value: unknown): string {
@@ -177,7 +201,7 @@ export function parse(text: string): SouvenirId {
  * `InvalidPrefix` before `text` is looked at; a valid ID with another prefix
  * throws `PrefixMismatch`.
  */
-export function parseExpecting<const P extends string>(prefix: P, text: string): SouvenirId<P> {
+export function parseExpecting<const P extends string>(prefix: ValidPrefix<P>, text: string): SouvenirId<P> {
   checkPrefix(prefix);
   const at = separator(text);
   expectPrefix(prefix, text.slice(0, at));
@@ -245,7 +269,7 @@ function build(prefix: string, timestampMs: number, random: bigint): string {
 
 /** Build an ID from its parts: Unix milliseconds and a 74-bit random value. */
 export function fromParts<const P extends string>(
-  prefix: P,
+  prefix: ValidPrefix<P>,
   timestampMs: number,
   random: bigint,
 ): SouvenirId<P> {
@@ -314,7 +338,7 @@ export function toUuid(id: string): string {
 
 /** Rebuild an ID from a prefix and a UUIDv7 (hyphenated text or 16 bytes). */
 export function fromUuid<const P extends string>(
-  prefix: P,
+  prefix: ValidPrefix<P>,
   uuid: string | Uint8Array,
 ): SouvenirId<P> {
   checkPrefix(prefix);
@@ -358,7 +382,7 @@ export interface GeneratorOptions {
 }
 
 /** A function that generates an ID with the given prefix. */
-export type IdGenerator = <const P extends string>(prefix: P) => SouvenirId<P>;
+export type IdGenerator = <const P extends string>(prefix: ValidPrefix<P>) => SouvenirId<P>;
 
 // The Web Crypto global, declared here so the package needs no DOM or Node
 // type definitions.
@@ -399,7 +423,7 @@ const randomStep = (random: RandomSource) => 1n + draw(random, 4);
  */
 export function randomGenerator(options: GeneratorOptions = {}): IdGenerator {
   const { now = systemClock, random = systemRandom } = options;
-  return <const P extends string>(prefix: P) => {
+  return <const P extends string>(prefix: ValidPrefix<P>) => {
     checkPrefix(prefix);
     return build(prefix, readClock(now), random74(random)) as SouvenirId<P>;
   };
@@ -416,7 +440,7 @@ export function randomGenerator(options: GeneratorOptions = {}): IdGenerator {
 export function monotonicGenerator(options: GeneratorOptions = {}): IdGenerator {
   const { now = systemClock, random = systemRandom } = options;
   let last: { timestampMs: number; random: bigint } | undefined;
-  return <const P extends string>(prefix: P) => {
+  return <const P extends string>(prefix: ValidPrefix<P>) => {
     checkPrefix(prefix);
     let timestampMs = readClock(now);
     let value: bigint;
@@ -449,14 +473,52 @@ export const newId: IdGenerator = randomGenerator();
  */
 export const newMonotonicId: IdGenerator = monotonicGenerator();
 
+// Standard Schema (https://standardschema.dev)
+
+/** One problem found by a {@link StandardSchemaV1} validator. */
+export interface StandardSchemaIssue {
+  readonly message: string;
+  readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }> | undefined;
+}
+
+/** The result of a {@link StandardSchemaV1} validator. */
+export type StandardSchemaResult<Output> =
+  | { readonly value: Output; readonly issues?: undefined }
+  | { readonly issues: ReadonlyArray<StandardSchemaIssue> };
+
+/**
+ * The Standard Schema v1 interface, copied here so the package has no
+ * dependencies. Libraries such as Valibot, ArkType, tRPC and Hono accept any
+ * value with this shape as a validator.
+ */
+export interface StandardSchemaV1<Input = unknown, Output = Input> {
+  readonly "~standard": {
+    readonly version: 1;
+    readonly vendor: string;
+    readonly validate: (
+      value: unknown,
+    ) => StandardSchemaResult<Output> | Promise<StandardSchemaResult<Output>>;
+    readonly types?: { readonly input: Input; readonly output: Output } | undefined;
+  };
+}
+
 // Typed
 
-/** Functions for IDs with one fixed prefix. Create with {@link typed}. */
-export interface TypedSouvenir<P extends string> {
+/**
+ * Functions for IDs with one fixed prefix. Create with {@link typed}.
+ *
+ * It is also a Standard Schema validator: valid input is an ID string with
+ * this prefix, and each issue's message is the `SouvenirError` message.
+ */
+export interface TypedSouvenir<P extends string> extends StandardSchemaV1<string, SouvenirId<P>> {
   /** The prefix. */
   readonly prefix: P;
-  /** Generate a new ID. */
-  "new"(): SouvenirId<P>;
+  /**
+   * Generate a new ID with `generator`, by default {@link newId}. Pass a
+   * generator from {@link randomGenerator} or {@link monotonicGenerator} to
+   * choose its clock, random source or state.
+   */
+  "new"(generator?: IdGenerator): SouvenirId<P>;
   /** Generate a new ID from the module-wide monotonic generator. */
   newMonotonic(): SouvenirId<P>;
   /** Validate an ID string with this prefix. */
@@ -472,8 +534,8 @@ export interface TypedSouvenir<P extends string> {
 }
 
 /**
- * Functions for IDs with a fixed prefix. Throws `InvalidPrefix` immediately
- * if `prefix` is not 1-8 characters of a-z.
+ * Functions for IDs with a fixed prefix. An invalid literal prefix is a type
+ * error; any invalid prefix throws `InvalidPrefix` immediately.
  *
  * ```ts
  * const UserId = typed("user");
@@ -481,22 +543,42 @@ export interface TypedSouvenir<P extends string> {
  * const id: UserId = UserId.new();
  * ```
  */
-export function typed<const P extends string>(prefix: P): TypedSouvenir<P> {
-  checkPrefix(prefix);
-  const start = prefix + "_";
+export function typed<const P extends string>(prefix: ValidPrefix<P>): TypedSouvenir<P> {
+  const p = checkPrefix(prefix) as P;
+  const start = p + "_";
+  // The prefix is checked, so the generic signatures' checks have done their job.
+  const generate = (generator: IdGenerator) =>
+    (generator as (prefix: string) => string)(p) as SouvenirId<P>;
+  const parse = (text: string) => parseExpecting(p as string, text) as SouvenirId<P>;
   return Object.freeze({
-    prefix,
-    new: () => newId(prefix),
-    newMonotonic: () => newMonotonicId(prefix),
-    parse: (text: string) => parseExpecting(prefix, text),
+    prefix: p,
+    new: (generator: IdGenerator = newId) => {
+      if (typeof generator !== "function") fail("InvalidType", "expected a generator function");
+      return generate(generator);
+    },
+    newMonotonic: () => generate(newMonotonicId),
+    parse,
     is: (value: unknown): value is SouvenirId<P> =>
       typeof value === "string" && value.startsWith(start) && isValid(value),
-    fromParts: (timestampMs: number, random: bigint) => fromParts(prefix, timestampMs, random),
+    fromParts: (timestampMs: number, random: bigint) =>
+      fromParts(p as string, timestampMs, random) as SouvenirId<P>,
     fromBytes: (bytes: Uint8Array) => {
       const id = fromBytes(bytes);
-      expectPrefix(prefix, prefixOf(id));
+      expectPrefix(p, prefixOf(id));
       return id as SouvenirId<P>;
     },
-    fromUuid: (uuid: string | Uint8Array) => fromUuid(prefix, uuid),
+    fromUuid: (uuid: string | Uint8Array) => fromUuid(p as string, uuid) as SouvenirId<P>,
+    "~standard": Object.freeze({
+      version: 1 as const,
+      vendor: "souvenir",
+      validate: (value: unknown): StandardSchemaResult<SouvenirId<P>> => {
+        try {
+          return { value: parse(value as string) };
+        } catch (error) {
+          if (!(error instanceof SouvenirError)) throw error;
+          return { issues: [{ message: error.message }] };
+        }
+      },
+    }),
   });
 }
