@@ -16,7 +16,7 @@ stored as bytes never loses its type.
 
 ```toml
 [dependencies]
-souvenir = "0.7.0"
+souvenir = "0.7.0-alpha.2"
 ```
 
 ### Typed IDs
