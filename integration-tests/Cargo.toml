@@ -18,6 +18,6 @@ sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio
 
 [dev-dependencies]
 diesel = { version = "2.2.12", default-features = false, features = ["sqlite", "postgres"] }
-libsqlite3-sys = { version = "0.36", features = ["bundled"] }
+libsqlite3-sys = { version = "0.38", features = ["bundled"] }
 pq-sys = { version = "0.7", features = ["bundled"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
